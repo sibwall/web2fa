@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2FA Generator</title>
+  <style>
+    body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; background: #111827; color: #fff; margin: 0; }
+    .card { background: #1f2937; padding: 24px; border-radius: 16px; width: min(380px, 92vw); box-shadow: 0 10px 30px rgba(0,0,0,.35); box-sizing: border-box; text-align: center; }
+    input, button { width: 100%; padding: 12px; margin-top: 12px; border-radius: 8px; font-size: 15px; box-sizing: border-box; }
+    input { border: 1px solid #374151; background: #111827; color: #fff; }
+    button { border: none; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 8px">Create Web2FA</h2>
+    <input type="password" id="sec" placeholder="Setup Key" autocomplete="new-password" data-lpignore="true" readonly onfocus="this.removeAttribute('readonly')" />
+    <input type="password" id="pwd" placeholder="Set Encryption Password" autocomplete="new-password" data-lpignore="true" readonly onfocus="this.removeAttribute('readonly')" />
+    <button id="btn">Download web2fa.html</button>
+  </div>
+
+  <script>
+    function toB64(buf) {
+      return btoa(String.fromCharCode.apply(null, new Uint8Array(buf)));
+    }
+
+    async function getKey(pass, salt, usage) {
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+        base,
+        { name: "AES-GCM", length: 256 },
+        false,
+        [usage]
+      );
+    }
+
+    document.getElementById("btn").onclick = async function () {
+      const secretVal = document.getElementById("sec").value.trim();
+      const passVal = document.getElementById("pwd").value;
+      if (!secretVal || !passVal) return alert("Fill in both fields");
+
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await getKey(passVal, salt, "encrypt");
+      const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(secretVal));
+      const payload = JSON.stringify({ s: toB64(salt), i: toB64(iv), d: toB64(encrypted) });
+
+      const lines = [
+        '<!doctype html>',
+        '<html lang="en">',
+        '<head>',
+        '  <meta charset="UTF-8" />',
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+        '  <title>2FA</title>',
+        '  <style>',
+        '    body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; background: #111827; color: #fff; margin: 0; }',
+        '    .card { background: #1f2937; padding: 24px; border-radius: 16px; width: min(380px, 92vw); box-shadow: 0 10px 30px rgba(0,0,0,.35); text-align: center; box-sizing: border-box; }',
+        '    .code { font-size: 44px; letter-spacing: 6px; font-weight: 700; margin: 16px 0 8px; cursor: pointer; }',
+        '    input, button { width: 100%; padding: 12px; margin-top: 12px; border-radius: 8px; font-size: 15px; box-sizing: border-box; }',
+        '    input { border: 1px solid #374151; background: #111827; color: #fff; text-align: center; }',
+        '    button { border: none; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }',
+        '    button:hover { background: #1d4ed8; }',
+        '  </style>',
+        '</head>',
+        '<body>',
+        '  <div class="card" id="lock">',
+        '    <h2 style="margin:0">2FA Unlock</h2>',
+        '    <input type="password" id="p" placeholder="Encryption Password" autocomplete="new-password" data-lpignore="true" readonly onfocus="this.removeAttribute(\'readonly\')" />',
+        '    <button id="b">Unlock</button>',
+        '  </div>',
+        '  <div class="card" id="app" style="display:none">',
+        '    <h2 style="margin:0">2FA Code</h2>',
+        '    <div class="code" id="c" title="Click to copy">------</div>',
+        '    <div style="color:#cbd5e1;font-size:14px" id="t"></div>',
+        '  </div>',
+        '  <script>',
+        '    const E = ' + payload + ';',
+        '    let secret = "";',
+        '    function fromB64(s) { return Uint8Array.from(atob(s), function(c) { return c.charCodeAt(0); }); }',
+        '    async function getKey(pass, salt) {',
+        '      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);',
+        '      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);',
+        '    }',
+        '    function b32(s) {',
+        '      const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";',
+        '      let b = "", r = [];',
+        '      s = s.replace(/=+$/g, "").replace(/\\s+/g, "").toUpperCase();',
+        '      for (let i = 0; i < s.length; i++) { const v = a.indexOf(s[i]); if (v !== -1) b += v.toString(2).padStart(5, "0"); }',
+        '      for (let i = 0; i + 8 <= b.length; i += 8) r.push(parseInt(b.slice(i, i + 8), 2));',
+        '      return new Uint8Array(r);',
+        '    }',
+        '    async function totp(s) {',
+        '      const key = b32(s), buf = new ArrayBuffer(8);',
+        '      new DataView(buf).setUint32(4, Math.floor(Date.now() / 30000), false);',
+        '      const ck = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);',
+        '      const h = new Uint8Array(await crypto.subtle.sign("HMAC", ck, buf));',
+        '      const o = h[h.length - 1] & 15;',
+        '      const bin = ((h[o] & 127) << 24) | ((h[o + 1] & 255) << 16) | ((h[o + 2] & 255) << 8) | (h[o + 3] & 255);',
+        '      return (bin % 1000000).toString().padStart(6, "0");',
+        '    }',
+        '    async function tick() {',
+        '      document.getElementById("c").textContent = await totp(secret);',
+        '      document.getElementById("t").textContent = "Updates in " + (30 - (Math.floor(Date.now() / 1000) % 30)) + "s";',
+        '    }',
+        '    async function unlock() {',
+        '      try {',
+        '        const pass = document.getElementById("p").value;',
+        '        const dec = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(E.i) }, await getKey(pass, fromB64(E.s)), fromB64(E.d));',
+        '        secret = new TextDecoder().decode(dec);',
+        '      } catch (e) { return alert("Wrong password"); }',
+        '      document.getElementById("lock").style.display = "none";',
+        '      document.getElementById("app").style.display = "block";',
+        '      tick();',
+        '      setInterval(tick, 1000);',
+        '    }',
+        '    document.getElementById("b").onclick = unlock;',
+        '    document.getElementById("p").onkeydown = function(e) { if (e.key === "Enter") unlock(); };',
+        '    document.getElementById("c").onclick = function() { navigator.clipboard.writeText(this.textContent); };',
+        '  <\/script>',
+        '</body>',
+        '</html>'
+      ];
+
+      const blob = new Blob([lines.join("\n")], { type: "text/html;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "web2fa.html";
+      a.click();
+    };
+  </script>
+</body>
+</html>
